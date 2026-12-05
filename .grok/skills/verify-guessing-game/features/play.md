@@ -12,7 +12,7 @@ Run `./start_game.sh`. Open the page it prints. Click Start. Type a whole number
 
 ## Driving it
 
-`python test_harness.py` first runs `start_game.sh` and checks the page, a new game, and a rejected letter. It then opens the real server in headless Chromium, clicks `#start`, reads the secret from the Chroma folder, submits a guess at a known distance, and reads `#hint` text plus `getComputedStyle` color. The observable end state is exit code 0, the line `PASS start_game.sh`, and the line `OK`.
+`scripts/check.sh unit` covers the rules and the API in seconds. `scripts/check.sh e2e` (`test_harness.py`) first runs `start_game.sh` and checks the page, a new game, and a rejected letter. It then opens the real server in headless Chromium, clicks `#start`, reads the secret from the Chroma folder, submits a guess at a known distance, and reads `#hint` text plus `getComputedStyle` color. The observable end state is exit code 0, the line `PASS start_game.sh`, and the line `OK`.
 
 ## Gotchas
 
