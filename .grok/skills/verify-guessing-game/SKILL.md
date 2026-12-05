@@ -13,14 +13,13 @@ user-invocable: true
 Build:
 
 ```bash
-python -m pip install -r requirements.txt
-python -m playwright install chromium
+./start_game.sh
 ```
 
-Open:
+Open http://127.0.0.1:8000/ while that script is running. For the checks only, also run:
 
 ```bash
-python -m uvicorn app:app --host 127.0.0.1 --port 8000
+.venv/bin/python -m playwright install chromium
 ```
 
 Done when the app is open at http://127.0.0.1:8000/.
@@ -30,7 +29,7 @@ Done when the app is open at http://127.0.0.1:8000/.
 Smoke test:
 
 ```bash
-python test_harness.py
+.venv/bin/python test_harness.py
 ```
 
 Run it after Launch. A failure stops the verify-change run. The harness starts its own server on a free port and does not use port 8000.
