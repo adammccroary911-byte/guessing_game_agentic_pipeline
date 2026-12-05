@@ -57,7 +57,10 @@ async def create_guess(game_id: str, request: Request) -> JSONResponse | dict[st
     if game is None:
         return JSONResponse(status_code=404, content={"error": "missing"})
 
-    payload = await request.json()
+    try:
+        payload = await request.json()
+    except ValueError:
+        payload = None
     raw = payload.get("guess") if isinstance(payload, dict) else None
     if not isinstance(raw, str):
         if game.status in (Status.won, Status.lost):
