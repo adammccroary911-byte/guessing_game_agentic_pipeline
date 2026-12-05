@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import uuid
 from pathlib import Path
@@ -10,6 +11,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from game import Accepted, Game, Rejected, Status, Unchanged, judge, new_game
+
+# A guess is a whole number from 1 to 100. Anything larger is rejected
+# before int() or the JSON parser can raise.
+MAX_BODY = 4096
+MAX_GUESS = 32
 from store import GameStore
 
 app = FastAPI()
@@ -58,16 +64,25 @@ async def create_guess(game_id: str, request: Request) -> JSONResponse | dict[st
         return JSONResponse(status_code=404, content={"error": "missing"})
 
     try:
-        payload = await request.json()
-    except ValueError:
+        body = await request.body()
+    except (ValueError, RecursionError):
+        return _rejected(game)
+    if len(body) > MAX_BODY:
+        return _rejected(game)
+    try:
+        payload = json.loads(body) if body else None
+    except (ValueError, RecursionError):
         payload = None
     raw = payload.get("guess") if isinstance(payload, dict) else None
-    if not isinstance(raw, str):
-        if game.status in (Status.won, Status.lost):
+    if not isinstance(raw, str) or len(raw) > MAX_GUESS:
+        if game.status in (Status.won, Status.lost) and not isinstance(raw, str):
             return _public(game)
         return _rejected(game)
 
-    verdict = judge(game, raw)
+    try:
+        verdict = judge(game, raw)
+    except (ValueError, RecursionError, OverflowError):
+        return _rejected(game)
     if isinstance(verdict, Accepted):
         STORE.put_game(verdict.game)
         STORE.put_guess(verdict.game, int(raw.strip()))

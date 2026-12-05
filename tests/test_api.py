@@ -6,6 +6,7 @@ from chromadb.config import Settings
 from fastapi.testclient import TestClient
 
 import app as app_module
+from app import MAX_BODY, MAX_GUESS
 from store import HashEmbedding, chroma_path
 
 
@@ -78,3 +79,37 @@ def test_game_and_guesses_persist_for_a_new_client(client):
     assert row["tries_left"] == 2 and row["status"] == "playing"
     saved = guesses.get(where={"game_id": data["id"]}, include=["metadatas"])["metadatas"]
     assert [m["guess"] for m in saved] == [miss]
+
+
+def test_overlong_guess_is_rejected_not_a_crash(client):
+    data = start(client)
+    r = client.post(f"/api/games/{data['id']}/guesses", json={"guess": "1" * (MAX_GUESS + 1)})
+    assert r.status_code == 400 and r.json()["error"] == "rejected" and r.json()["tries_left"] == 3
+    assert app_module.STORE.guess_ids(data["id"]) == []
+
+
+def test_overlong_body_is_rejected_not_a_crash(client):
+    data = start(client)
+    body = b'{"guess":"' + b"1" * (MAX_BODY + 1) + b'"}'
+    r = client.post(
+        f"/api/games/{data['id']}/guesses",
+        content=body,
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 400 and r.json()["error"] == "rejected" and r.json()["tries_left"] == 3
+
+
+def test_recursive_json_is_rejected_not_a_crash(client, monkeypatch):
+    data = start(client)
+
+    def boom(*_args, **_kwargs):
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr(app_module.json, "loads", boom)
+    r = client.post(
+        f"/api/games/{data['id']}/guesses",
+        content=b'{"guess":"5"}',
+        headers={"Content-Type": "application/json"},
+    )
+    monkeypatch.undo()
+    assert r.status_code == 400 and r.json()["error"] == "rejected" and r.json()["tries_left"] == 3
