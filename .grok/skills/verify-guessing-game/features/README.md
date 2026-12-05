@@ -5,3 +5,4 @@ One map for this project. For a change, open the one file for the area you touch
 ## Areas
 
 - [play](play.md): Start one 1–100 game and submit a guess.
+- [container](container.md): Local Podman image built from the Containerfile and not pushed.
