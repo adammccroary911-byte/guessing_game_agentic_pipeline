@@ -1,6 +1,9 @@
 .git
+.github
 .chief
 .grok
+.venv
+.worktrees
 chroma_data
 **/__pycache__
 **/*.pyc
