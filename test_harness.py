@@ -1,0 +1,365 @@
+"""Deterministic checks against the real server, a new Chroma client, and headless Chromium."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import chromadb
+from chromadb.config import Settings
+from playwright.sync_api import sync_playwright
+
+from game import COLORS, Hint
+from store import HashEmbedding
+
+ROOT = Path(__file__).resolve().parent
+EXPECTED_COLORS = {
+    "Hot": "rgb(255, 0, 0)",
+    "Warm": "rgb(255, 165, 0)",
+    "Cold": "rgb(0, 0, 255)",
+}
+
+
+class Failed(Exception):
+    pass
+
+
+def fail(message: str) -> None:
+    raise Failed(message)
+
+
+def assert_true(condition: bool, message: str) -> None:
+    if not condition:
+        fail(message)
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def call(method: str, url: str, payload: dict | None = None) -> tuple[int, dict, bytes]:
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            raw = response.read()
+            return response.status, json.loads(raw.decode()), raw
+    except urllib.error.HTTPError as error:
+        raw = error.read()
+        return error.code, json.loads(raw.decode()), raw
+
+
+def assert_secret_hidden(data: dict, raw: bytes, secret: int) -> None:
+    assert_true(b"secret" not in raw.lower(), f"secret leaked in {raw!r}")
+    for key, value in data.items():
+        assert_true(key != "secret", "response has a secret key")
+        if key == "tries_left":
+            continue
+        assert_true(value != secret and value != str(secret), f"secret value in {key}")
+
+
+def open_client(path: str):
+    client = chromadb.PersistentClient(
+        path=path,
+        settings=Settings(anonymized_telemetry=False),
+    )
+    embedding = HashEmbedding()
+    games = client.get_collection(name="games", embedding_function=embedding)
+    guesses = client.get_collection(name="guesses", embedding_function=embedding)
+    return games, guesses
+
+
+def game_row(path: str, game_id: str) -> dict:
+    games, _guesses = open_client(path)
+    found = games.get(ids=[game_id], include=["metadatas", "documents"])
+    assert_true(found["ids"] == [game_id], f"missing game row {found['ids']}")
+    assert_true(found["documents"][0] == game_id, "game document must be the id, not the secret")
+    metadata = found["metadatas"][0]
+    assert_true(isinstance(metadata["secret"], int) and not isinstance(metadata["secret"], bool), f"secret metadata {metadata['secret']!r}")
+    assert_true(isinstance(metadata["tries_left"], int) and not isinstance(metadata["tries_left"], bool), f"tries metadata {metadata['tries_left']!r}")
+    return metadata
+
+
+def guess_rows(path: str, game_id: str) -> list[dict]:
+    _games, guesses = open_client(path)
+    found = guesses.get(where={"game_id": game_id}, include=["metadatas"])
+    paired = list(zip(found["ids"], found["metadatas"]))
+    paired.sort(key=lambda item: int(str(item[0]).rsplit(":", 1)[1]))
+    rows = []
+    for guess_id, metadata in paired:
+        assert_true(str(guess_id).startswith(game_id + ":"), f"unexpected audit id {guess_id}")
+        rows.append({"id": str(guess_id), **metadata})
+    return rows
+
+
+def css_color(value: str) -> str:
+    return "".join(value.split())
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory() as chroma_dir:
+        port = free_port()
+        env = os.environ.copy()
+        env["CHROMA_PATH"] = chroma_dir
+        env["ANONYMIZED_TELEMETRY"] = "False"
+        log_path = Path(chroma_dir) / "server.log"
+        log_file = open(log_path, "w", encoding="utf-8")
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "app:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--log-level",
+                "warning",
+            ],
+            cwd=str(ROOT),
+            env=env,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+        )
+        base = f"http://127.0.0.1:{port}"
+        try:
+            wait_until_up(proc, base, log_path)
+            check_api(base, chroma_dir)
+            check_page(base, chroma_dir)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            log_file.close()
+    print("OK")
+
+
+def wait_until_up(proc: subprocess.Popen, base: str, log_path: Path) -> None:
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            fail("server exited\n" + log_path.read_text(encoding="utf-8"))
+        try:
+            with urllib.request.urlopen(base + "/", timeout=0.5) as response:
+                if response.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.1)
+    fail("server did not start\n" + log_path.read_text(encoding="utf-8"))
+
+
+def new_game(base: str, chroma_dir: str) -> tuple[dict, int]:
+    for _ in range(200):
+        status, data, raw = call("POST", base + "/api/games")
+        assert_true(status == 200, f"create status {status}")
+        assert_true(set(data) == {"id", "status", "tries_left", "hint"}, f"create keys {data}")
+        assert_true(data["status"] == "playing", f"create status word {data}")
+        assert_true(data["tries_left"] == 3, f"create tries {data}")
+        assert_true(data["hint"] is None, f"create hint {data}")
+        metadata = game_row(chroma_dir, data["id"])
+        secret = int(metadata["secret"])
+        assert_secret_hidden(data, raw, secret)
+        if 6 <= secret <= 84:
+            return data, secret
+    fail("no secret in 6..84")
+    raise AssertionError("unreachable")
+
+
+def post_guess(base: str, game_id: str, raw_guess: str) -> tuple[int, dict, bytes]:
+    return call(
+        "POST",
+        f"{base}/api/games/{game_id}/guesses",
+        {"guess": raw_guess},
+    )
+
+
+def check_band(base: str, chroma_dir: str, gap: int, side: int, word: str) -> None:
+    data, secret = new_game(base, chroma_dir)
+    guess = secret + (side * gap)
+    status, body, raw = post_guess(base, data["id"], str(guess))
+    assert_true(status == 200, f"distance {gap} status {status} body {body}")
+    assert_true(set(body) == {"id", "status", "tries_left", "hint"}, f"band keys {body}")
+    assert_true(body["status"] == "playing", f"distance {gap} game status {body}")
+    assert_true(body["tries_left"] == 2, f"distance {gap} tries {body}")
+    assert_true(body["hint"] == word, f"distance {gap} side {side} hint {body['hint']!r} != {word}")
+    assert_secret_hidden(body, raw, secret)
+    rows = guess_rows(chroma_dir, data["id"])
+    assert_true(len(rows) == 1, f"audit count {rows}")
+    assert_true(rows[0]["id"] == f"{data['id']}:1", f"audit id {rows[0]['id']}")
+    assert_true(int(rows[0]["guess"]) == guess, f"audit guess {rows[0]}")
+    assert_true(rows[0]["hint"] == word, f"audit hint {rows[0]}")
+    assert_true(rows[0]["status"] == "playing", f"audit status {rows[0]}")
+    stored = game_row(chroma_dir, data["id"])
+    assert_true(int(stored["secret"]) == secret, "stored secret changed")
+    assert_true(stored["status"] == "playing", f"stored status {stored}")
+    assert_true(stored["hint"] == word, f"stored hint {stored}")
+    assert_true(int(stored["tries_left"]) == 2, f"stored tries {stored}")
+    print(f"PASS band {word} gap {gap} side {side}")
+
+
+def check_api(base: str, chroma_dir: str) -> None:
+    assert_true(COLORS[Hint.Hot] == EXPECTED_COLORS["Hot"], f"Hot color {COLORS}")
+    assert_true(COLORS[Hint.Warm] == EXPECTED_COLORS["Warm"], f"Warm color {COLORS}")
+    assert_true(COLORS[Hint.Cold] == EXPECTED_COLORS["Cold"], f"Cold color {COLORS}")
+    assert_true(len(set(EXPECTED_COLORS.values())) == 3, "hint colors are not distinct")
+
+    check_band(base, chroma_dir, 5, 1, "Hot")
+    check_band(base, chroma_dir, 5, -1, "Hot")
+    check_band(base, chroma_dir, 6, 1, "Warm")
+    check_band(base, chroma_dir, 15, 1, "Warm")
+    check_band(base, chroma_dir, 16, 1, "Cold")
+
+    data, secret = new_game(base, chroma_dir)
+    status, body, raw = post_guess(base, data["id"], str(secret))
+    assert_true(status == 200, f"win status {status}")
+    assert_true(body["status"] == "won", f"win body {body}")
+    assert_true(body["hint"] is None, f"win hint {body}")
+    assert_true(body["tries_left"] == 2, f"win tries {body}")
+    assert_true("Hot" not in raw.decode() and "Warm" not in raw.decode() and "Cold" not in raw.decode(), raw)
+    assert_secret_hidden(body, raw, secret)
+    stored = game_row(chroma_dir, data["id"])
+    assert_true(stored["status"] == "won", stored)
+    assert_true(stored["hint"] == "", stored)
+    rows = guess_rows(chroma_dir, data["id"])
+    assert_true(len(rows) == 1 and rows[0]["hint"] == "" and int(rows[0]["guess"]) == secret, rows)
+    print("PASS win distance 0")
+
+    data, secret = new_game(base, chroma_dir)
+    before = [row["id"] for row in guess_rows(chroma_dir, data["id"])]
+    for bad in ("0", "101", "abc", "1.5"):
+        status, body, raw = post_guess(base, data["id"], bad)
+        assert_true(status == 400, f"reject {bad} status {status} {body}")
+        assert_true(set(body) == {"id", "status", "tries_left", "error"}, f"reject keys {body}")
+        assert_true("hint" not in body, f"reject included hint {body}")
+        assert_true(body["error"] == "rejected", body)
+        assert_true(body["status"] == "playing", body)
+        assert_true(body["tries_left"] == 3, body)
+        assert_true(body["status"] != "won", body)
+        assert_secret_hidden(body, raw, secret)
+    after = [row["id"] for row in guess_rows(chroma_dir, data["id"])]
+    assert_true(after == before == [], f"rejected guess was saved {after}")
+    stored = game_row(chroma_dir, data["id"])
+    assert_true(int(stored["tries_left"]) == 3 and stored["status"] == "playing" and stored["hint"] == "", stored)
+    print("PASS rejected guesses")
+
+    data, secret = new_game(base, chroma_dir)
+    wrong = str(secret + 16)
+    third = None
+    for attempt in range(1, 4):
+        status, body, raw = post_guess(base, data["id"], wrong)
+        assert_true(status == 200, f"miss {attempt} {body}")
+        assert_true(body["hint"] == "Cold", f"miss {attempt} hint {body}")
+        if attempt < 3:
+            assert_true(body["status"] == "playing", body)
+            assert_true(body["tries_left"] == 3 - attempt, body)
+        else:
+            assert_true(body["status"] == "lost", f"third body {body}")
+            assert_true(body["tries_left"] == 0, body)
+            third = body
+        assert_secret_hidden(body, raw, secret)
+    status, again, raw = post_guess(base, data["id"], wrong)
+    assert_true(status == 200, f"fourth status {status}")
+    assert_true(again == third, f"fourth changed the game {again} != {third}")
+    assert_secret_hidden(again, raw, secret)
+    rows = guess_rows(chroma_dir, data["id"])
+    assert_true(len(rows) == 3, f"guess count {rows}")
+    assert_true([row["id"] for row in rows] == [f"{data['id']}:{n}" for n in (1, 2, 3)], rows)
+    print("PASS three misses then unchanged")
+
+
+def check_page(base: str, chroma_dir: str) -> None:
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(base + "/")
+        seen = {}
+        previous = ""
+        for gap, word in ((5, "Hot"), (6, "Warm"), (16, "Cold")):
+            previous, secret = start_on_page(page, chroma_dir, previous)
+            page.fill("#guess", str(secret + gap))
+            page.click("#submit")
+            page.wait_for_function(
+                "(word) => document.querySelector('#hint').textContent === word",
+                arg=word,
+            )
+            text = page.inner_text("#hint").strip()
+            color = css_color(page.evaluate("() => getComputedStyle(document.querySelector('#hint')).color"))
+            assert_true(text == word, f"page hint {text!r} != {word}")
+            assert_true(color == css_color(EXPECTED_COLORS[word]), f"{word} color {color}")
+            assert_true(page.inner_text("#message").strip() == "", "message was not empty")
+            seen[word] = color
+            print(f"PASS page {word} {color}")
+        assert_true(len(set(seen.values())) == 3, f"colors not distinct {seen}")
+
+        previous, secret = start_on_page(page, chroma_dir, previous)
+        page.fill("#guess", str(secret))
+        page.click("#submit")
+        page.wait_for_function(
+            "() => document.querySelector('#status').textContent === 'won' && document.querySelector('#hint').textContent === ''"
+        )
+        assert_true(page.inner_text("#hint").strip() == "", "win rendered a hint word")
+        assert_true(page.inner_text("#status").strip() == "won", "win status was not shown")
+        print("PASS page won")
+
+        previous, _secret = start_on_page(page, chroma_dir, previous)
+        page.fill("#guess", "abc")
+        page.click("#submit")
+        page.wait_for_function(
+            "() => document.querySelector('#message').textContent === 'rejected'"
+        )
+        assert_true(page.inner_text("#message").strip() == "rejected", "rejected message")
+        assert_true(page.inner_text("#status").strip() == "playing", "reject used the game")
+        assert_true(page.inner_text("#hint").strip() == "", "reject rendered a hint")
+        print("PASS page rejected")
+        browser.close()
+
+
+def start_on_page(page, chroma_dir: str, previous: str) -> tuple[str, int]:
+    page.click("#start")
+    page.wait_for_function(
+        """(prev) => {
+            const id = document.querySelector('#game-id').textContent;
+            const status = document.querySelector('#status').textContent;
+            return Boolean(id) && id !== prev && status === 'playing';
+        }""",
+        arg=previous,
+    )
+    game_id = page.inner_text("#game-id").strip()
+    for _ in range(200):
+        metadata = game_row(chroma_dir, game_id)
+        secret = int(metadata["secret"])
+        if 6 <= secret <= 84:
+            return game_id, secret
+        page.click("#start")
+        page.wait_for_function(
+            "(prev) => document.querySelector('#game-id').textContent !== prev",
+            arg=game_id,
+        )
+        game_id = page.inner_text("#game-id").strip()
+    fail("page never drew a secret in 6..84")
+    raise AssertionError("unreachable")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Failed as error:
+        print(f"FAIL {error}", file=sys.stderr)
+        sys.exit(1)

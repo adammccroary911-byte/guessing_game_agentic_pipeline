@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Guessing game</title>
+</head>
+<body>
+  <button id="start" type="button">Start</button>
+  <p id="game-id"></p>
+  <p id="status"></p>
+  <p id="hint"></p>
+  <p id="message"></p>
+  <input id="guess" type="text" autocomplete="off">
+  <button id="submit" type="button">Guess</button>
+  <script>
+    const COLORS = {
+      Hot: "rgb(255, 0, 0)",
+      Warm: "rgb(255, 165, 0)",
+      Cold: "rgb(0, 0, 255)"
+    };
+    let gameId = "";
+
+    function show(data) {
+      document.querySelector("#game-id").textContent = data.id;
+      document.querySelector("#status").textContent = data.status;
+      const hint = document.querySelector("#hint");
+      if (data.hint) {
+        hint.textContent = data.hint;
+        hint.style.color = COLORS[data.hint];
+      } else {
+        hint.textContent = "";
+        hint.style.color = "";
+      }
+    }
+
+    document.querySelector("#start").addEventListener("click", async () => {
+      const response = await fetch("/api/games", {method: "POST"});
+      const data = await response.json();
+      gameId = data.id;
+      document.querySelector("#message").textContent = "";
+      show(data);
+    });
+
+    document.querySelector("#submit").addEventListener("click", async () => {
+      if (!gameId) {
+        return;
+      }
+      const raw = document.querySelector("#guess").value;
+      const response = await fetch("/api/games/" + gameId + "/guesses", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({guess: raw})
+      });
+      const data = await response.json();
+      if (response.status === 400) {
+        document.querySelector("#message").textContent = "rejected";
+        document.querySelector("#status").textContent = data.status;
+        return;
+      }
+      document.querySelector("#message").textContent = "";
+      show(data);
+    });
+  </script>
+</body>
+</html>
