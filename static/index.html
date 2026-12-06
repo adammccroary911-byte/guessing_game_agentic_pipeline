@@ -2,16 +2,179 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Guessing game</title>
+  <style>
+    :root {
+      --ink: #1c1915;
+      --paper: #f3ecdf;
+      --card: #fffdf8;
+      --line: #e3d5c0;
+      --accent: #0f6e6b;
+      --accent-deep: #0a4f4c;
+      --muted: #6d6458;
+      --reject: #8c2f2f;
+      --panel: #f7f1e6;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      font-family: "Avenir Next", "Segoe UI", sans-serif;
+      background:
+        radial-gradient(circle at top, #f6d7a8 0%, transparent 46%),
+        var(--paper);
+      display: grid;
+      place-items: center;
+      padding: 32px 16px;
+    }
+
+    main {
+      width: min(440px, 100%);
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      padding: 36px 32px 28px;
+      box-shadow: 0 18px 50px rgba(70, 44, 12, 0.12);
+    }
+
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+      font-size: 42px;
+      font-weight: 700;
+      line-height: 1.02;
+    }
+
+    .rules {
+      margin: 0 0 24px;
+      color: var(--muted);
+      font-size: 18px;
+      line-height: 1.45;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .stat {
+      background: var(--panel);
+      border-radius: 14px;
+      padding: 12px 14px;
+    }
+
+    .stat span {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .stat strong {
+      display: block;
+      margin-top: 4px;
+      font-size: 24px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #hint {
+      min-height: 1.35em;
+      margin: 0 0 6px;
+      font-family: Georgia, "Iowan Old Style", serif;
+      font-size: 32px;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+
+    #message {
+      min-height: 1.3em;
+      margin: 0 0 16px;
+      color: var(--reject);
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .guess-row {
+      display: flex;
+      gap: 10px;
+    }
+
+    #guess {
+      flex: 1;
+      min-width: 0;
+      padding: 12px 14px;
+      border: 1px solid #d9cdb8;
+      border-radius: 12px;
+      background: #fff;
+      color: var(--ink);
+      font: 18px/1.2 "Avenir Next", "Segoe UI", sans-serif;
+    }
+
+    #guess:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    #submit {
+      padding: 12px 18px;
+      border: 0;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #fff;
+      cursor: pointer;
+      font: 700 16px/1 "Avenir Next", "Segoe UI", sans-serif;
+    }
+
+    #submit:hover { background: var(--accent-deep); }
+
+    #game-id {
+      margin: 18px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      word-break: break-all;
+    }
+  </style>
 </head>
 <body>
-  <button id="start" type="button">Start</button>
-  <p id="game-id"></p>
-  <p id="status"></p>
-  <p id="hint"></p>
-  <p id="message"></p>
-  <input id="guess" type="text" autocomplete="off">
-  <button id="submit" type="button">Guess</button>
+  <main>
+    <p class="eyebrow">One number</p>
+    <h1>Guessing game</h1>
+    <p class="rules">The secret is a whole number from 0 to 20 inclusive.</p>
+    <div class="stats">
+      <div class="stat">
+        <span>Status</span>
+        <strong id="status"></strong>
+      </div>
+      <div class="stat">
+        <span>Tries left</span>
+        <strong id="tries"></strong>
+      </div>
+    </div>
+    <p id="hint"></p>
+    <p id="message"></p>
+    <div class="guess-row">
+      <input id="guess" type="text" inputmode="numeric" autocomplete="off" autofocus aria-label="Your guess">
+      <button id="submit" type="button">Guess</button>
+    </div>
+    <p id="game-id"></p>
+  </main>
   <script>
     const COLORS = {
       Hot: "rgb(255, 0, 0)",
@@ -23,6 +186,7 @@
     function show(data) {
       document.querySelector("#game-id").textContent = data.id;
       document.querySelector("#status").textContent = data.status;
+      document.querySelector("#tries").textContent = String(data.tries_left);
       const hint = document.querySelector("#hint");
       if (data.hint) {
         hint.textContent = data.hint;
@@ -33,15 +197,16 @@
       }
     }
 
-    document.querySelector("#start").addEventListener("click", async () => {
+    async function begin() {
       const response = await fetch("/api/games", {method: "POST"});
       const data = await response.json();
       gameId = data.id;
       document.querySelector("#message").textContent = "";
       show(data);
-    });
+      document.querySelector("#guess").focus();
+    }
 
-    document.querySelector("#submit").addEventListener("click", async () => {
+    async function submitGuess() {
       if (!gameId) {
         return;
       }
@@ -55,11 +220,20 @@
       if (response.status === 400) {
         document.querySelector("#message").textContent = "rejected";
         document.querySelector("#status").textContent = data.status;
+        document.querySelector("#tries").textContent = String(data.tries_left);
         return;
       }
       document.querySelector("#message").textContent = "";
       show(data);
+    }
+
+    document.querySelector("#submit").addEventListener("click", submitGuess);
+    document.querySelector("#guess").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        submitGuess();
+      }
     });
+    begin();
   </script>
 </body>
 </html>
