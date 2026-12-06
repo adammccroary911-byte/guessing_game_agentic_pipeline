@@ -12,7 +12,7 @@ From this directory:
 ./start_game.sh
 ```
 
-The script creates `.venv` if it is missing, installs the game, and starts the page. Open http://127.0.0.1:8000/ . Click Start, type a whole number, and click Guess. Leave the script running. Closing it stops the game.
+The script creates `.venv` if it is missing, installs the game, and starts the page. Open http://127.0.0.1:8000/ . A game is already playing. Type a whole number from 0 to 20 and click Guess. Leave the script running. Closing it stops the game.
 
 ## Checks
 

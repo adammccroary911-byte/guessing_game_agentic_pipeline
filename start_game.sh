@@ -14,6 +14,6 @@ fi
 
 PORT="${PORT:-8000}"
 .venv/bin/pip install -q -r requirements.txt
-echo "Open http://127.0.0.1:${PORT}/  Click Start, type a number, click Guess."
+echo "Open http://127.0.0.1:${PORT}/  A game is already playing. Type a number from 0 to 20, then click Guess."
 echo "Leave this window open. Closing it stops the game."
 exec .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port "$PORT"

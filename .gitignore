@@ -3,4 +3,5 @@ __pycache__/
 .pytest_cache/
 chroma_data/
 .chief/
+bin/
 .worktrees/

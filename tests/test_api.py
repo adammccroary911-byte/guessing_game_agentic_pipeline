@@ -28,7 +28,8 @@ def start(client):
 
 def test_page_has_the_controls(client):
     r = client.get("/")
-    assert r.status_code == 200 and 'id="start"' in r.text and 'id="guess"' in r.text
+    assert r.status_code == 200 and 'id="start"' not in r.text and 'id="guess"' in r.text
+    assert "0 to 20" in r.text
 
 
 def test_new_game_hides_the_secret(client):
@@ -40,7 +41,7 @@ def test_new_game_hides_the_secret(client):
 def test_warm_guess_then_win(client):
     data = start(client)
     secret = secret_of(data["id"])
-    near = secret + 6 if secret <= 94 else secret - 6
+    near = secret + 3 if secret <= 17 else secret - 3
     r = client.post(f"/api/games/{data['id']}/guesses", json={"guess": str(near)})
     assert r.json()["hint"] == "Warm" and r.json()["tries_left"] == 2
     r = client.post(f"/api/games/{data['id']}/guesses", json={"guess": str(secret)})

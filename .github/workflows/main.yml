@@ -96,7 +96,7 @@ jobs:
           podman run -d --name game -p 127.0.0.1:8000:8000 localhost/guessing-game:local
           trap 'podman rm -f game >/dev/null' EXIT
           for _ in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:8000/ | grep -q 'id="start"'; then
+            if curl -sf http://127.0.0.1:8000/ | grep -q 'id="guess"' && curl -sf http://127.0.0.1:8000/ | grep -q '0 to 20'; then
               curl -sf -X POST http://127.0.0.1:8000/api/games | grep -q '"status":"playing"'
               echo "image serves the page and starts a game"
               exit 0

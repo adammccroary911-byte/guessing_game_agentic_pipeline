@@ -29,6 +29,16 @@ COLORS = {
 }
 
 
+@dataclass(frozen=True)
+class InclusiveRange:
+    low: int = 0
+    high: int = 20
+
+
+def secret_range() -> InclusiveRange:
+    return InclusiveRange()
+
+
 @dataclass
 class Game:
     id: str
@@ -76,7 +86,8 @@ def judge(game: Game, raw: str) -> Verdict:
         return Rejected()
 
     guess = int(text)
-    if guess < 1 or guess > 100:
+    bounds = secret_range()
+    if guess < bounds.low or guess > bounds.high:
         return Rejected()
 
     tries_left = game.tries_left - 1
@@ -92,9 +103,10 @@ def judge(game: Game, raw: str) -> Verdict:
             )
         )
 
-    if gap <= 5:
+    span = bounds.high - bounds.low
+    if gap <= span // 10:
         hint = Hint.Hot
-    elif gap <= 15:
+    elif gap <= span // 4:
         hint = Hint.Warm
     else:
         hint = Hint.Cold

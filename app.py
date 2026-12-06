@@ -10,10 +10,9 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from game import Accepted, Game, Rejected, Status, Unchanged, judge, new_game
+from game import Accepted, Game, Rejected, Status, Unchanged, judge, new_game, secret_range
 
-# A guess is a whole number from 1 to 100. Anything larger is rejected
-# before int() or the JSON parser can raise.
+# Reject an oversized body before int() or the JSON parser can raise.
 MAX_BODY = 4096
 MAX_GUESS = 32
 from store import GameStore
@@ -51,7 +50,10 @@ def index() -> FileResponse:
 
 @app.post("/api/games")
 def create_game() -> dict[str, object]:
-    secret = secrets.randbelow(100) + 1
+    bounds = secret_range()
+    low = bounds.low
+    high = bounds.high
+    secret = secrets.randbelow(high - low + 1) + low
     game = new_game(str(uuid.uuid4()), secret)
     STORE.put_game(game)
     return _public(game)
