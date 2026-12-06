@@ -19,6 +19,7 @@ Build:
 Open http://127.0.0.1:8000/ while that script is running. For the checks only, also run:
 
 ```bash
+.venv/bin/pip install -r requirements-e2e.txt
 .venv/bin/python -m playwright install chromium
 ```
 
@@ -29,7 +30,7 @@ Done when the app is open at http://127.0.0.1:8000/.
 Smoke test:
 
 ```bash
-.venv/bin/python test_harness.py
+scripts/check.sh all
 ```
 
 Run it after Launch. A failure stops the verify-change run. The harness starts its own server on a free port and does not use port 8000.
