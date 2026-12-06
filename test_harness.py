@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -27,6 +28,10 @@ EXPECTED_COLORS = {
     "Warm": "rgb(255, 165, 0)",
     "Cold": "rgb(0, 0, 255)",
 }
+# Inclusive edges for a span of 20: Hot <= 2, Warm <= 5, Cold after that.
+SECRET_LOW = 2
+SECRET_HIGH = 14
+RANGE_COPY = "The secret is a whole number from 0 to 20 inclusive."
 
 
 class Failed(Exception):
@@ -111,6 +116,21 @@ def css_color(value: str) -> str:
     return "".join(value.split())
 
 
+def secret_in_window(secret: int) -> bool:
+    return SECRET_LOW <= secret <= SECRET_HIGH
+
+
+def assert_page_hides_secret(page, secret: int) -> None:
+    """The range sentence and the tries count are allowed numbers. The secret is not."""
+    text = page.inner_text("body")
+    for piece in (page.inner_text("#tries"), page.inner_text("#game-id"), RANGE_COPY):
+        text = text.replace(piece, "", 1)
+    assert_true(
+        re.search(rf"(?<!\d){re.escape(str(secret))}(?!\d)", text) is None,
+        f"secret {secret} written on the page",
+    )
+
+
 def check_start_script() -> None:
     """The one launch command must serve the page and accept a new game."""
     script = ROOT / "start_game.sh"
@@ -138,7 +158,11 @@ def check_start_script() -> None:
             with urllib.request.urlopen(base + "/", timeout=10) as response:
                 page = response.read().decode()
                 assert_true(response.status == 200, f"start page status {response.status}")
-            assert_true('id="start"' in page and 'id="guess"' in page, "start page is missing the controls")
+            for marker in ('id="guess"', 'id="status"', 'id="tries"', 'id="hint"', 'id="message"', 'id="submit"'):
+                assert_true(marker in page, f"start page is missing {marker}")
+            assert_true('id="start"' not in page, "page still requires a Start control")
+            assert_true(RANGE_COPY in page, "range copy missing")
+            assert_true("<style>" in page, "page has no designed styles")
             status, data, raw = call("POST", base + "/api/games")
             assert_true(status == 200, f"start script create {status} {data}")
             assert_true(data["status"] == "playing" and data["tries_left"] == 3, data)
@@ -230,9 +254,9 @@ def new_game(base: str, chroma_dir: str) -> tuple[dict, int]:
         metadata = game_row(chroma_dir, data["id"])
         secret = int(metadata["secret"])
         assert_secret_hidden(data, raw, secret)
-        if 6 <= secret <= 84:
+        if secret_in_window(secret):
             return data, secret
-    fail("no secret in 6..84")
+    fail(f"no secret in {SECRET_LOW}..{SECRET_HIGH}")
     raise AssertionError("unreachable")
 
 
@@ -289,9 +313,9 @@ def check_audit(base: str, chroma_dir: str) -> None:
     post_guess(base, game_id, "A")
     assert_true(guess_rows(chroma_dir, game_id) == [], "letter opened an audit row")
 
-    first = secret + 5
-    second = secret + 6
-    third = secret + 16
+    first = secret + 2
+    second = secret + 5
+    third = secret + 6
     expected = [
         (first, "Hot", "playing"),
         (second, "Warm", "playing"),
@@ -356,11 +380,21 @@ def check_api(base: str, chroma_dir: str) -> None:
     check_letter(base, chroma_dir)
     check_audit(base, chroma_dir)
 
-    check_band(base, chroma_dir, 5, 1, "Hot")
-    check_band(base, chroma_dir, 5, -1, "Hot")
-    check_band(base, chroma_dir, 6, 1, "Warm")
-    check_band(base, chroma_dir, 15, 1, "Warm")
-    check_band(base, chroma_dir, 16, 1, "Cold")
+    check_band(base, chroma_dir, 2, 1, "Hot")
+    check_band(base, chroma_dir, 2, -1, "Hot")
+    check_band(base, chroma_dir, 3, 1, "Warm")
+    check_band(base, chroma_dir, 5, 1, "Warm")
+    check_band(base, chroma_dir, 6, 1, "Cold")
+
+    for raw in ("0", "20"):
+        data, secret = new_game(base, chroma_dir)
+        assert_true(int(raw) != secret, f"window included endpoint {secret}")
+        status, body, raw_body = post_guess(base, data["id"], raw)
+        assert_true(status == 200, f"endpoint {raw} {body}")
+        assert_true(body["status"] == "playing" and body["tries_left"] == 2, body)
+        assert_true(body["hint"] in EXPECTED_COLORS, body)
+        assert_secret_hidden(body, raw_body, secret)
+        print(f"PASS legal endpoint {raw}")
 
     data, secret = new_game(base, chroma_dir)
     status, body, raw = post_guess(base, data["id"], str(secret))
@@ -379,7 +413,7 @@ def check_api(base: str, chroma_dir: str) -> None:
 
     data, secret = new_game(base, chroma_dir)
     before = [row["id"] for row in guess_rows(chroma_dir, data["id"])]
-    for bad in ("0", "101", "abc", "1.5"):
+    for bad in ("21", "-1", "abc", "1.5"):
         status, body, raw = post_guess(base, data["id"], bad)
         assert_true(status == 400, f"reject {bad} status {status} {body}")
         assert_true(set(body) == {"id", "status", "tries_left", "error"}, f"reject keys {body}")
@@ -396,7 +430,7 @@ def check_api(base: str, chroma_dir: str) -> None:
     print("PASS rejected guesses")
 
     data, secret = new_game(base, chroma_dir)
-    wrong = str(secret + 16)
+    wrong = str(secret + 6)
     third = None
     for attempt in range(1, 4):
         status, body, raw = post_guess(base, data["id"], wrong)
@@ -424,10 +458,41 @@ def check_page(base: str, chroma_dir: str) -> None:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page()
-        page.goto(base + "/")
+        page.goto(base + "/", wait_until="domcontentloaded")
+        opened = wait_for_playing(page, "")
+        assert_true(page.locator("#start").count() == 0, "Start button is still on the page")
+        assert_true(RANGE_COPY in page.inner_text("body"), "range copy is not on the screen")
+        assert_true(page.inner_text("#tries").strip() == "3", "tries left was not 3")
+        assert_true(page.inner_text("#hint").strip() == "", "hint line was not empty")
+        assert_true(page.inner_text("#status").strip() == "playing", "game was not already playing")
+        page.fill("#guess", "4")
+        assert_true(page.input_value("#guess") == "4", "guess could not be typed")
+        page.fill("#guess", "")
+        design = page.evaluate(
+            """() => {
+                const card = getComputedStyle(document.querySelector('main'));
+                const title = getComputedStyle(document.querySelector('h1'));
+                const body = getComputedStyle(document.body);
+                return {
+                    pad: card.paddingTop,
+                    titleSize: parseFloat(title.fontSize),
+                    titleFont: title.fontFamily,
+                    bodyFont: body.fontFamily,
+                    bodyBg: body.backgroundColor
+                };
+            }"""
+        )
+        assert_true(design["pad"] != "0px", f"card has no spacing {design}")
+        assert_true(design["titleSize"] >= 32, f"title is not designed type {design}")
+        assert_true("serif" in design["titleFont"].lower(), f"title font {design}")
+        assert_true(design["bodyBg"] not in ("rgba(0, 0, 0, 0)", "transparent"), f"page has no color {design}")
+        opened_secret = int(game_row(chroma_dir, opened)["secret"])
+        assert_page_hides_secret(page, opened_secret)
+        print("PASS page opens already playing")
+
         seen = {}
-        previous = ""
-        for gap, word in ((5, "Hot"), (6, "Warm"), (16, "Cold")):
+        previous = opened
+        for gap, word in ((2, "Hot"), (5, "Warm"), (6, "Cold")):
             previous, secret = start_on_page(page, chroma_dir, previous)
             page.fill("#guess", str(secret + gap))
             page.click("#submit")
@@ -452,44 +517,58 @@ def check_page(base: str, chroma_dir: str) -> None:
         )
         assert_true(page.inner_text("#hint").strip() == "", "win rendered a hint word")
         assert_true(page.inner_text("#status").strip() == "won", "win status was not shown")
+        assert_true(page.inner_text("#tries").strip() == "2", "win did not leave two tries")
+        page.fill("#guess", "")
+        assert_page_hides_secret(page, secret)
         print("PASS page won")
 
         previous, _secret = start_on_page(page, chroma_dir, previous)
-        page.fill("#guess", "A")
-        page.click("#submit")
-        page.wait_for_function(
-            "() => document.querySelector('#message').textContent === 'rejected'"
-        )
-        assert_true(page.inner_text("#message").strip() == "rejected", "rejected message")
-        assert_true(page.inner_text("#status").strip() == "playing", "reject used the game")
-        assert_true(page.inner_text("#hint").strip() == "", "reject rendered a hint")
+        for bad in ("21", "-1", "1.5", "A"):
+            page.fill("#guess", bad)
+            page.click("#submit")
+            page.wait_for_function(
+                "() => document.querySelector('#message').textContent === 'rejected'"
+            )
+            assert_true(page.inner_text("#message").strip() == "rejected", f"rejected message {bad}")
+            assert_true(page.inner_text("#status").strip() == "playing", f"reject used the game {bad}")
+            assert_true(page.inner_text("#hint").strip() == "", f"reject rendered a hint {bad}")
+            assert_true(page.inner_text("#tries").strip() == "3", f"reject spent a try {bad}")
         print("PASS page rejected")
         browser.close()
 
 
-def start_on_page(page, chroma_dir: str, previous: str) -> tuple[str, int]:
-    page.click("#start")
+def wait_for_playing(page, previous: str) -> str:
     page.wait_for_function(
         """(prev) => {
-            const id = document.querySelector('#game-id').textContent;
-            const status = document.querySelector('#status').textContent;
-            return Boolean(id) && id !== prev && status === 'playing';
+            const idNode = document.querySelector('#game-id');
+            const statusNode = document.querySelector('#status');
+            const hintNode = document.querySelector('#hint');
+            const triesNode = document.querySelector('#tries');
+            const guess = document.querySelector('#guess');
+            if (!idNode || !statusNode || !hintNode || !triesNode || !guess) {
+                return false;
+            }
+            const id = idNode.textContent.trim();
+            return Boolean(id) && id !== prev && statusNode.textContent.trim() === 'playing'
+                && hintNode.textContent === '' && triesNode.textContent.trim() === '3' && !guess.disabled;
         }""",
         arg=previous,
     )
-    game_id = page.inner_text("#game-id").strip()
+    return page.inner_text("#game-id").strip()
+
+
+def start_on_page(page, chroma_dir: str, previous: str) -> tuple[str, int]:
+    page.goto(page.url, wait_until="domcontentloaded")
+    game_id = wait_for_playing(page, previous)
     for _ in range(200):
         metadata = game_row(chroma_dir, game_id)
         secret = int(metadata["secret"])
-        if 6 <= secret <= 84:
+        if secret_in_window(secret):
             return game_id, secret
-        page.click("#start")
-        page.wait_for_function(
-            "(prev) => document.querySelector('#game-id').textContent !== prev",
-            arg=game_id,
-        )
-        game_id = page.inner_text("#game-id").strip()
-    fail("page never drew a secret in 6..84")
+        previous_id = game_id
+        page.goto(page.url, wait_until="domcontentloaded")
+        game_id = wait_for_playing(page, previous_id)
+    fail(f"page never drew a secret in {SECRET_LOW}..{SECRET_HIGH}")
     raise AssertionError("unreachable")
 
 
