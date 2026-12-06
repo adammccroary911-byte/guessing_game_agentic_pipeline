@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from game import Accepted, Game, Rejected, Status, Unchanged, judge, new_game
+from game import Accepted, Game, Rejected, Status, Unchanged, judge, new_game, secret_range
 from store import GameStore
 
 app = FastAPI()
@@ -45,7 +45,10 @@ def index() -> FileResponse:
 
 @app.post("/api/games")
 def create_game() -> dict[str, object]:
-    secret = secrets.randbelow(100) + 1
+    bounds = secret_range()
+    low = bounds.low
+    high = bounds.high
+    secret = secrets.randbelow(high - low + 1) + low
     game = new_game(str(uuid.uuid4()), secret)
     STORE.put_game(game)
     return _public(game)
