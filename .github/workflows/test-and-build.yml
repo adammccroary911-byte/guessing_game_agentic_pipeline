@@ -1,7 +1,7 @@
 name: Test and Podman build
 
 # Push: every branch, the pushed commit.
-# Pull request into main: both jobs use that branch mixed with latest main.
+# Pull request into main: each job uses that branch mixed with latest main.
 # The image is built locally. This workflow never pushes it.
 on:
   push:
@@ -52,6 +52,31 @@ jobs:
 
       - name: Run the full harness
         run: python test_harness.py
+
+  gitleaks:
+    name: gitleaks detect
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the commit under test
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Mix the pull request branch with latest main
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git config user.email "actions@github.com"
+          git config user.name "github-actions"
+          git merge --no-edit origin/main
+
+      - name: Scan history for secrets
+        run: |
+          set -euo pipefail
+          chmod +x scripts/gitleaks.sh
+          ./scripts/gitleaks.sh
 
   build:
     name: Podman build
